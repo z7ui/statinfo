@@ -21,8 +21,8 @@ android {
         applicationId = "com.z7ui.statinfo"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.2"
+        versionCode = 13
+        versionName = "1.1.5"
     }
 
     signingConfigs {
