@@ -1,65 +1,67 @@
-# StatInfo —— 失败记录（状态栏信息增强）
-
-**状态：失败 / 未生效。此仓库仅作心路历程记录，不建议安装使用。**
-
-## 目标
+# StatInfo —— 三星状态栏网速 + 温度 + 功率
 
 在三星 Galaxy S25 Ultra（One UI 8.5 / Android 16）状态栏右侧，像小米米客那样显示三项信息：
 
 ```
-网速 0.1K  温度 28.9°C  功率 8.60W
+1.01 K/s
+41.2°C 1.7W
 ```
 
-数据源已确认全部可用（`/sys/class/power_supply/battery/`）：
+第一行是系统原生的网速（数字+单位），第二行是温度 + 实时充放电功率，1 秒刷新。
 
-- `voltage_now` = 3828000 µV
-- `current_now` = -869531 µA（负 = 放电，正 = 充电）
-- `temp` = 366（36.6°C）
-- 功率 = |电压 × 电流|，实测放电约 3W
+## 原理
 
-## 心路历程：为什么失败
+hook `com.android.systemui.statusbar.policy.NetspeedView.update(Observable, Object)`（网速刷新入口，参照 OneUIX 的做法），在系统设好网速文本后：
 
-### 尝试 1：hook `TextView.setText`，识别网速文本后追加
+1. 把系统两行网速 `605.6\nK/s` 合并成一行 `605.6 K/s`
+2. 追加第二行 `41.2°C 1.7W`
+3. 起 1 秒定时器只刷新第二行（温度/功率），网速保留系统自己的刷新节奏
 
-思路：三星状态栏网速显示是 `NetspeedView.mContentView`（`SwitchableDoubleShadowTextView`），它显示 `524.7 K/s`。hook `TextView.setText(CharSequence)`，当文本匹配网速格式时，改成 `524.7 K/s 36.6°C 3.3W`。
+数据源（`/sys/class/power_supply/battery/`）：
 
-**结果**：hook 装上了（LSPosed 日志 `hook installed on TextView.setText`），但**从未命中**。网速文本的更新根本不走 `TextView.setText(CharSequence)` 这个重载——三星用的是别的路径（可能直接操作底层 text 或另一个重载）。
+- `temp` = 412 → 41.2°C
+- `voltage_now` / `current_now` → 功率 = |电压 × 电流|
+- 电流负值 = 放电，正值 = 充电，取绝对值
 
-### 尝试 2：放宽匹配条件 + 加 HIT 日志
+## 使用
 
-把正则从 `^\d+(\.\d+)?\s*[KMB]?B?/s$` 放宽到去掉所有空白后匹配，并加了 HIT 日志。
+1. 确保系统设置里已开启「显示网速」（状态栏能看到网速数字）
+2. LSPosed 启用本模块，作用域勾选「系统界面」，重启作用域一次
+3. 打开本 App 开关即可，无需重启
 
-**结果**：仍然没有 HIT 日志。确认不是正则问题，是 hook 点根本不对。
+## 心路历程（为什么绕了一大圈）
 
-### 尝试 3：hook `NetspeedView.onFinishInflate`，拿 mContentView 自己起定时器
+这个模块的 v1.0.0 ~ v1.0.2 是失败的，记录在此避免重复踩坑：
 
-思路：不依赖系统怎么设文本。hook `NetspeedView.onFinishInflate()`，反射拿到 `mContentView` 字段，起 2 秒定时器，从当前文本读出网速，拼上温度功率后自己 `setText`。
+### 失败的尝试
 
-**结果**：编译安装成功，但设备多次 adb 断连，未能确认效果。用户最终反馈"没弄好"并卸载。
+1. **hook `TextView.setText`**：hook 装上了但从未命中——网速文本不走 `TextView.setText(CharSequence)` 这个重载
+2. **放宽正则 + 加 HIT 日志**：仍无命中，确认不是正则问题
+3. **hook `NetspeedView.onFinishInflate` + 自己起定时器**：思路对但时机不对，且设备多次断连未验证
 
-### 根本原因（事后总结）
+### 转折点
 
-1. **没有先看现成实现**：OneUIX、Notik SB 等模块都支持三星状态栏网速/温度，应该先看它们怎么 hook 的，而不是自己猜 hook 点。用户最后也点破了这一点："为什么不直接看别的软件怎么显示网速的呢。不要重复造轮子"。
-2. **三星状态栏架构特殊**：时钟在 `com.samsung.systemui.notilus` 独立进程，状态栏图标用 `IndicatorGarden` 系列类，跟小米（米客）和 AOSP 都不同。照搬米客的 `StatusBarIconControllerImpl.setIcon` 注入方式不适用。
-3. **调试成本高**：LSPosed 模块 hook SystemUI 需要反复软重启；kill lspd 会导致 daemon 与 system_server 失同步、数据库损坏，只能硬重启（会掉临时 root）。多次硬重启打断调试节奏。
+用户点醒："为什么不直接看别的软件怎么显示网速的呢。不要重复造轮子。"
 
-## 正确的下一步（给后来人）
+于是去看 **OneUIX**（`SoClear/OneUIX`）的源码，发现它的 `NetWorkSpeed.kt` 用 native C 代码 hook `NetspeedView.update(Observable, Object)`，直接操作 `mContentView` 字段 setText——这才是正确的 hook 点。
 
-1. **先看 OneUIX 源码**（`SoClear/OneUIX`），它明确实现了三星 One UI 的网速 + 温度显示，hook 点是验证过的。
-2. 复用它的 hook 点，而不是自己猜。
-3. 温度/功率的 sysfs 读取逻辑可以直接用本仓库 `ModuleEntry.readInfo()`（已验证数据正确）。
+### 最终方案
 
-## 本仓库内容
+照搬 OneUIX 的 hook 点，用纯 Java 实现（不依赖 native）：hook `NetspeedView.update`，after 里改文本。一次命中。
 
-- `ModuleEntry.java`：三个尝试版本的最终形态（尝试 3，NetspeedView hook）
-- `MainActivity.java`：开关 + 说明 + 更新检查（这部分是可用的）
-- 各版本 APK：1.0.0 / 1.0.1 / 1.0.2
+### 教训
 
-## 教训
+- 遇到"显示某信息"的需求，**先看现成模块怎么做的**，别自己猜 hook 点
+- hook 系统控件前先加 HIT 日志确认命中，别装上了就以为生效
+- LSPosed 调试：不要 kill lspd（会导致 daemon 崩溃、数据库损坏），软重启 SystemUI 即可
 
-- 遇到"显示某信息"的需求，**先搜现成模块怎么做的**，再动手。
-- hook 系统控件前，先用日志确认 hook 是否真的命中（HIT 日志），别装上了就以为生效。
-- LSPosed 调试：不要 kill lspd，软重启 SystemUI 即可；改数据库要在停 lspd 后操作，否则 WAL 覆盖。
+## 编译
+
+```bash
+./gradlew assembleRelease
+```
+
+签名用 `keystore/keystore.properties`。
 
 ## 许可
 
