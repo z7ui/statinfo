@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">状态栏信息增强</string>
+    <string name="app_desc">在三星状态栏网速后面追加温度与充放电功率</string>
+    <string name="version_fmt">v%1$s · build %2$d</string>
+    <string name="main_intro">StatInfo 复用三星状态栏自带的网速显示位，在网速后面追加「温度 + 充放电功率」，例如：39.20 K/s 36.6°C 3.3W。不新建控件、不改布局、不碰挖孔算法。</string>
+    <string name="switch_enable">启用（需保持系统「显示网速」开启）</string>
+    <string name="main_howto">使用：\n1. 确保系统设置里已开启「显示网速」（设置 → 通知 → 状态栏 → 显示网速），状态栏能看到网速数字即可。\n2. 在 LSPosed 启用本模块，作用域勾选「系统界面」，重启作用域一次。\n3. 打开本 App 开关，下一秒网速刷新时就能看到追加的温度和功率。\n\n功率 = 电压 × 电流，从 /sys/class/power_supply/battery/ 读取；充电为正、放电为负（这里取绝对值）。温度单位 0.1°C。\n\n注意：如果系统网速关闭，本模块不会显示任何东西 —— 因为它只往网速文本后面追加，不自己创建显示位。</string>
+    <string name="btn_update">检查更新</string>
+    <string name="btn_source">源码</string>
+    <string name="btn_article">博客说明</string>
+    <string name="btn_more">更多应用</string>
+    <string name="update_latest">已是最新</string>
+    <string name="update_fail">检查更新失败</string>
+    <string name="update_new_title">有新版本 %1$s</string>
+    <string name="update_download">下载</string>
+    <string name="toast_root_hint">请用 adb 执行 settings put global z7ui_statinfo_enabled 1</string>
+</resources>
