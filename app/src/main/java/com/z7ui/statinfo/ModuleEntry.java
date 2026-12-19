@@ -34,6 +34,8 @@ public final class ModuleEntry extends XposedModule {
 
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
     private static volatile Handler mainHandler = null;
+    private static volatile TextView tickerView = null;   // 当前网速 TextView
+    private static volatile String tickerBase = "";        // 当前网速基准文本（单行）
 
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
@@ -44,48 +46,192 @@ public final class ModuleEntry extends XposedModule {
             Class<?> netspeedView = Class.forName(
                     "com.android.systemui.statusbar.policy.NetspeedView", false,
                     param.getDefaultClassLoader());
-            Method onFinishInflate = netspeedView.getDeclaredMethod("onFinishInflate");
+            // 参照 OneUIX：hook NetspeedView.update(Observable, Object) —— 网速刷新入口
+            Method update = netspeedView.getDeclaredMethod("update", java.util.Observable.class, Object.class);
+            Field contentField = findField(netspeedView, "mContentView");
+            Field updatedField = findField(netspeedView, "mContentUpdated");
+            if (contentField == null || updatedField == null) {
+                log(Log.ERROR, TAG, "mContentView / mContentUpdated not found");
+                return;
+            }
+            contentField.setAccessible(true);
+            updatedField.setAccessible(true);
 
-            hook(onFinishInflate)
+            hook(update)
                     .setPriority(XposedInterface.PRIORITY_DEFAULT)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .setId(HOOK_ID)
                     .intercept(chain -> {
-                        Object result = chain.proceed();
+                        Object result = chain.proceed(); // 先让系统设好网速文本
                         try {
                             Object self = chain.getThisObject();
-                            Field f = findField(self.getClass(), "mContentView");
-                            if (f == null) {
-                                log(Log.WARN, TAG, "mContentView not found");
+                            if (!isEnabled((TextView) contentField.get(self))) {
                                 return result;
                             }
-                            f.setAccessible(true);
-                            final TextView content = (TextView) f.get(self);
+                            TextView content = (TextView) contentField.get(self);
                             if (content == null) {
                                 return result;
                             }
-                            if (mainHandler == null) {
-                                mainHandler = new Handler(Looper.getMainLooper());
+                            tryDualRow(self);
+                            String cur = content.getText() == null ? "" : content.getText().toString();
+                            // 先把系统原始的两行网速（605.6\nK/s）合并成一行
+                            String flat = cur.replaceAll("\\s*\\n\\s*", " ");
+                            String base = stripInfo(flat);
+                            if (base.isEmpty()) {
+                                return result;
                             }
-                            log(Log.INFO, TAG, "NetspeedView hooked, start ticker");
-                            startTicker(content);
+                            String info = readInfo();
+                            if (info.isEmpty()) {
+                                return result;
+                            }
+                            // 温度功率放第二行
+                            base = normalizeBase(base);
+                            String next = base + " " + info;
+                            tickerView = content;
+                            tickerBase = base;
+                            if (!cur.equals(next)) {
+                                content.setText(next);
+                                updatedField.setBoolean(self, true);
+                            }
+                            startTicker();
+                            log(Log.INFO, TAG, "update: [" + cur.replace("\n", "\\n") + "] -> [" + next.replace("\n", "\\n") + "]");
                         } catch (Throwable t) {
-                            log(Log.WARN, TAG, "hook failed", t);
+                            log(Log.WARN, TAG, "render failed", t);
                         }
                         return result;
                     });
-            log(Log.INFO, TAG, "hook installed on NetspeedView.onFinishInflate");
+            log(Log.INFO, TAG, "hook installed on NetspeedView.update (OneUIX style)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed", t);
         }
     }
 
-    private static void startTicker(final TextView content) {
+
+    /** 网速归一化：去掉 /s 和空格，"2.25 K/s" -> "2.25K"。 */
+    private static String normalizeBase(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.replaceAll("(?i)/s", "").replaceAll("\\s+", "");
+    }
+
+    private static volatile boolean dualDone = false;
+
+    /**
+     * 双排：不加大状态栏高度，把网速控件所在父容器重排成上下两半。
+     * 参照米客 DualRowsStatusbarHook：用 layout_weight 均分原高度，上排放图标，下排放网速。
+     */
+    private static void tryDualRow(Object netspeedView) {
+        if (dualDone || !(netspeedView instanceof android.view.View)) {
+            return;
+        }
+        android.view.View nv = (android.view.View) netspeedView;
+        android.view.ViewParent parent = nv.getParent();
+        if (!(parent instanceof android.view.ViewGroup)) {
+            return;
+        }
+        final android.view.ViewGroup oldParent = (android.view.ViewGroup) parent;
+        android.view.View cur = nv;
+        android.view.ViewGroup bar = null;
+        while (cur.getParent() instanceof android.view.View) {
+            cur = (android.view.View) cur.getParent();
+            if (cur.getClass().getName().contains("PhoneStatusBarView")) {
+                bar = (android.view.ViewGroup) cur;
+                break;
+            }
+        }
+        if (bar == null) {
+            return;
+        }
+        dualDone = true;
+        nv.post(() -> {
+            try {
+                android.content.Context ctx = nv.getContext();
+                int idx = indexInParent(oldParent, nv);
+                if (idx < 0) {
+                    return;
+                }
+                android.widget.LinearLayout wrapper = new android.widget.LinearLayout(ctx);
+                wrapper.setOrientation(android.widget.LinearLayout.VERTICAL);
+                android.widget.LinearLayout upper = new android.widget.LinearLayout(ctx);
+                upper.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
+                android.widget.LinearLayout lower = new android.widget.LinearLayout(ctx);
+                lower.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
+                android.widget.LinearLayout.LayoutParams half =
+                        new android.widget.LinearLayout.LayoutParams(-1, 0, 1f);
+                upper.setLayoutParams(half);
+                lower.setLayoutParams(half);
+                wrapper.addView(upper);
+                wrapper.addView(lower);
+                android.view.ViewGroup host;
+                int hostIdx;
+                android.view.ViewParent gp = oldParent.getParent();
+                if (gp instanceof android.view.ViewGroup) {
+                    host = (android.view.ViewGroup) gp;
+                    hostIdx = indexInParent(host, oldParent);
+                } else {
+                    return;
+                }
+                if (hostIdx < 0) {
+                    return;
+                }
+                host.removeView(oldParent);
+                host.addView(wrapper, hostIdx, oldParent.getLayoutParams());
+                // 图标容器整体放到上排（不拆内部子view，避免双卡角标错位）
+                oldParent.removeView(nv);
+                upper.addView(oldParent, new android.widget.LinearLayout.LayoutParams(-1, -1));
+                lower.addView(nv, new android.widget.LinearLayout.LayoutParams(-2, -1));
+                // 下排文字略微下移，利用状态栏剩余空间
+                nv.setTranslationY(1.5f * ctx.getResources().getDisplayMetrics().density);
+
+                // 下排文字放大：找到网速内部的 TextView（mContentView）调大字号
+                try {
+                    java.lang.reflect.Field cf = findField(nv.getClass(), "mContentView");
+                    if (cf != null) {
+                        cf.setAccessible(true);
+                        TextView tv = (TextView) cf.get(nv);
+                        if (tv != null) {
+                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11f);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+
+                // 上排图标容器整体缩小（角标跟着父容器缩，相对位置不变）
+                oldParent.setScaleX(0.86f);
+                oldParent.setScaleY(0.86f);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static int indexInParent(android.view.ViewGroup parent, android.view.View child) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            if (parent.getChildAt(i) == child) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static volatile boolean tickerStarted = false;
+
+    /** 1 秒定时器：只刷新第二行的温度/功率，网速保留系统刷新的值。 */
+    private static void startTicker() {
+        if (tickerStarted) {
+            return;
+        }
+        tickerStarted = true;
+        if (mainHandler == null) {
+            mainHandler = new Handler(Looper.getMainLooper());
+        }
         POOL.execute(() -> {
             while (true) {
                 try {
-                    Thread.sleep(REFRESH_MS);
-                    if (!isEnabled(content)) {
+                    Thread.sleep(1000L);
+                    final TextView tv = tickerView;
+                    final String base = tickerBase;
+                    if (tv == null || base == null || base.isEmpty()) {
                         continue;
                     }
                     String info = readInfo();
@@ -94,14 +240,9 @@ public final class ModuleEntry extends XposedModule {
                     }
                     mainHandler.post(() -> {
                         try {
-                            String cur = content.getText() == null ? "" : content.getText().toString();
-                            String base = stripInfo(cur);
-                            if (base.isEmpty()) {
-                                return;
-                            }
-                            String next = base + " " + info;
-                            if (!cur.equals(next)) {
-                                content.setText(next);
+                            String next = normalizeBase(base) + " " + info;
+                            if (!next.equals(tv.getText().toString())) {
+                                tv.setText(next);
                             }
                         } catch (Throwable ignored) {
                         }
@@ -110,6 +251,7 @@ public final class ModuleEntry extends XposedModule {
                 }
             }
         });
+        // ticker started
     }
 
     /** 从当前文本里剥掉之前追加的温度功率，只留网速部分。 */
@@ -117,6 +259,12 @@ public final class ModuleEntry extends XposedModule {
         if (s == null) {
             return "";
         }
+        // 新格式：网速\n温度功率 —— 取第一行
+        String[] lines = s.split("\\n");
+        if (lines.length >= 2) {
+            return lines[0].trim();
+        }
+        // 旧格式兼容：网速 温度功率
         int i = s.indexOf('°');
         if (i < 0) {
             i = s.indexOf("W");
