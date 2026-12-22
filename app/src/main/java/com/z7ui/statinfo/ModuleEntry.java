@@ -32,6 +32,14 @@ public final class ModuleEntry extends XposedModule {
     private static final String BATTERY = "/sys/class/power_supply/battery/";
     private static final long REFRESH_MS = 2000L;
 
+    private static volatile XposedModule selfModule = null;
+    private static void dlog(String msg) {
+        XposedModule m = selfModule;
+        if (m != null) {
+            try { m.log(Log.INFO, TAG, msg); } catch (Throwable ignored) {}
+        }
+    }
+
     private static final ExecutorService POOL = Executors.newSingleThreadExecutor();
     private static volatile Handler mainHandler = null;
     private static volatile TextView tickerView = null;   // 当前网速 TextView
@@ -42,6 +50,8 @@ public final class ModuleEntry extends XposedModule {
         if (!"com.android.systemui".equals(param.getPackageName())) {
             return;
         }
+        selfModule = this;
+        hookClockLineSpacing();
         try {
             Class<?> netspeedView = Class.forName(
                     "com.android.systemui.statusbar.policy.NetspeedView", false,
@@ -113,6 +123,46 @@ public final class ModuleEntry extends XposedModule {
             return "";
         }
         return s.replaceAll("(?i)/s", "").replaceAll("\\s+", "");
+    }
+
+    /** 兼容 One UI 8/9：App Freezer 写死的行距在 9 上让时钟两行被裁，按实际高度自适应压到安全值。 */
+    private void hookClockLineSpacing() {
+        try {
+            Method m = TextView.class.getDeclaredMethod("setLineSpacing", float.class, float.class);
+            hook(m)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .setId("statinfo.linespacing")
+                    .intercept(chain -> {
+                        Object self = chain.getThisObject();
+                        float extra = (Float) chain.getArg(0);
+                        float mult = (Float) chain.getArg(1);
+                        if (self instanceof TextView) {
+                            TextView tv = (TextView) self;
+                            String cn = tv.getClass().getName();
+                            if (cn.contains("QSClockIndicatorView") && mult > 0.5f && mult < 1.5f) {
+                                // One UI 9 (SDK 37+) 时钟高度收紧：1.0 行距会裁掉第二行日期，
+                                // 0.80 是不裁的上限；同时整体上移 2.5dp 消除顶部空白。
+                                // One UI 8 保持原样不动。
+                                if (android.os.Build.VERSION.SDK_INT >= 37) {
+                                    float want = 0.80f;
+                                    Object[] args = chain.getArgs().toArray();
+                                    args[1] = want;
+                                    float up = -2.5f * tv.getResources().getDisplayMetrics().density;
+                                    if (tv.getTranslationY() != up) {
+                                        tv.setTranslationY(up);
+                                    }
+                                    dlog("CLAMP sdk=37 " + mult + " -> " + want
+                                            + " up=" + up + " h=" + tv.getHeight());
+                                    return chain.proceed(args);
+                                }
+                            }
+                        }
+                        return chain.proceed();
+                    });
+            dlog("linespacing hook installed");
+        } catch (Throwable t) {
+            dlog("linespacing hook failed " + t);
+        }
     }
 
     private static volatile boolean dualDone = false;
@@ -191,15 +241,17 @@ public final class ModuleEntry extends XposedModule {
                         cf.setAccessible(true);
                         TextView tv = (TextView) cf.get(nv);
                         if (tv != null) {
-                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11f);
+                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12f);
                         }
                     }
                 } catch (Throwable ignored) {
                 }
 
-                // 上排图标容器整体缩小（角标跟着父容器缩，相对位置不变）
+                // 上排图标容器以右边缘为原点缩小，避免中心缩放导致右边留白
+                oldParent.setPivotX(oldParent.getWidth());
                 oldParent.setScaleX(0.86f);
                 oldParent.setScaleY(0.86f);
+                oldParent.setTranslationX(2.5f * ctx.getResources().getDisplayMetrics().density);
             } catch (Throwable ignored) {
             }
         });
