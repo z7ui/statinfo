@@ -104,10 +104,7 @@ public final class ModuleEntry extends XposedModule {
                                 content.setText(next);
                                 updatedField.setBoolean(self, true);
                             }
-                            // 系统 scaleView() 会把字号重置回 status_bar_netspeed_size(8dp)，这里强制改回
-                            applyNetspeedSize(content);
                             startTicker();
-                            log(Log.INFO, TAG, "update: [" + cur.replace("\n", "\\n") + "] -> [" + next.replace("\n", "\\n") + "]");
                         } catch (Throwable t) {
                             log(Log.WARN, TAG, "render failed", t);
                         }
@@ -151,7 +148,7 @@ public final class ModuleEntry extends XposedModule {
         if (tv == null) {
             return;
         }
-        float wantPx = 13f * tv.getResources().getDisplayMetrics().density;
+        float wantPx = 11f * tv.getResources().getDisplayMetrics().density;
         if (Math.abs(tv.getTextSize() - wantPx) > 0.5f) {
             tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, wantPx);
         }
@@ -214,8 +211,6 @@ public final class ModuleEntry extends XposedModule {
                                         }
                                     } catch (Throwable ignored) {
                                     }
-                                    dlog("CLAMP sdk=37 " + mult + " -> " + want + " h=" + tv.getHeight()
-                                            + " ty=" + tv.getTranslationY());
                                     return chain.proceed(args);
                                 }
                             }
@@ -243,7 +238,6 @@ public final class ModuleEntry extends XposedModule {
                     .setId("statinfo.realign")
                     .intercept(chain -> {
                         if (android.os.Build.VERSION.SDK_INT >= 37) {
-                            dlog("SKIP realignText");
                             return null; // 跳过原方法：不让它覆盖 translationY
                         }
                         return chain.proceed();
