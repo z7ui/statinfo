@@ -52,6 +52,7 @@ public final class ModuleEntry extends XposedModule {
         }
         selfModule = this;
         hookClockLineSpacing();
+        hookClockRealign(param.getDefaultClassLoader());
         try {
             Class<?> netspeedView = Class.forName(
                     "com.android.systemui.statusbar.policy.NetspeedView", false,
@@ -140,19 +141,42 @@ public final class ModuleEntry extends XposedModule {
                             TextView tv = (TextView) self;
                             String cn = tv.getClass().getName();
                             if (cn.contains("QSClockIndicatorView") && mult > 0.5f && mult < 1.5f) {
-                                // One UI 9 (SDK 37+) 时钟高度收紧：1.0 行距会裁掉第二行日期，
-                                // 0.80 是不裁的上限；同时整体上移 2.5dp 消除顶部空白。
-                                // One UI 8 保持原样不动。
+                                // One UI 9 (SDK 37+) 时钟容器高度收紧：1.0 行距会让第二行日期溢出被父容器裁掉。
+                                // 解决：行距 0.85（放松又不至于过高）+ 关闭父链 clipChildren 让文字能画出容器
+                                // + includeFontPadding=false 省出上下内边距。One UI 8 保持原样不动。
                                 if (android.os.Build.VERSION.SDK_INT >= 37) {
-                                    float want = 0.80f;
+                                    float want = 0.85f;
                                     Object[] args = chain.getArgs().toArray();
                                     args[1] = want;
-                                    float up = -2.5f * tv.getResources().getDisplayMetrics().density;
-                                    if (tv.getTranslationY() != up) {
-                                        tv.setTranslationY(up);
+                                    tv.setIncludeFontPadding(false);
+                                    android.view.ViewParent pv = tv.getParent();
+                                    int depth = 0;
+                                    while (pv instanceof android.view.ViewGroup && depth < 4) {
+                                        android.view.ViewGroup g = (android.view.ViewGroup) pv;
+                                        if (g.getClipChildren()) {
+                                            g.setClipChildren(false);
+                                        }
+                                        if (g.getClipToPadding()) {
+                                            g.setClipToPadding(false);
+                                        }
+                                        pv = pv.getParent();
+                                        depth++;
                                     }
-                                    dlog("CLAMP sdk=37 " + mult + " -> " + want
-                                            + " up=" + up + " h=" + tv.getHeight());
+                                    // 把 TextView 高度按文本实际需要撑开，避免日期底线被裁
+                                    try {
+                                        android.view.ViewGroup.LayoutParams lp = tv.getLayoutParams();
+                                        android.text.Layout lay = tv.getLayout();
+                                        if (lp != null && lp.height > 0 && lay != null) {
+                                            int need = lay.getHeight() + tv.getPaddingTop() + tv.getPaddingBottom();
+                                            if (lp.height < need) {
+                                                lp.height = need;
+                                                tv.setLayoutParams(lp);
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                    dlog("CLAMP sdk=37 " + mult + " -> " + want + " h=" + tv.getHeight()
+                                            + " ty=" + tv.getTranslationY());
                                     return chain.proceed(args);
                                 }
                             }
@@ -162,6 +186,32 @@ public final class ModuleEntry extends XposedModule {
             dlog("linespacing hook installed");
         } catch (Throwable t) {
             dlog("linespacing hook failed " + t);
+        }
+    }
+
+    /**
+     * One UI 9 新增 QSClockIndicatorView.realignText()：在 onLayout 里按 getTextBounds 单行宽度
+     * 计算 setTranslationY 来"居中"。两行文本会被算歪（推到底部），且会覆盖任何外部 translationY。
+     * 跳过它：让 TextView 走自身的 gravity(CENTER_VERTICAL) 居中，和 One UI 8 的行为一致。
+     */
+    private void hookClockRealign(ClassLoader cl) {
+        try {
+            Class<?> view = Class.forName(
+                    "com.android.systemui.statusbar.policy.QSClockIndicatorView", false, cl);
+            Method m = view.getDeclaredMethod("realignText");
+            hook(m)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .setId("statinfo.realign")
+                    .intercept(chain -> {
+                        if (android.os.Build.VERSION.SDK_INT >= 37) {
+                            dlog("SKIP realignText");
+                            return null; // 跳过原方法：不让它覆盖 translationY
+                        }
+                        return chain.proceed();
+                    });
+            dlog("realignText hook installed");
+        } catch (Throwable t) {
+            dlog("realignText hook skipped (8.x: no such method): " + t);
         }
     }
 
@@ -241,17 +291,25 @@ public final class ModuleEntry extends XposedModule {
                         cf.setAccessible(true);
                         TextView tv = (TextView) cf.get(nv);
                         if (tv != null) {
-                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12f);
+                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13f);
                         }
                     }
                 } catch (Throwable ignored) {
                 }
 
-                // 上排图标容器以右边缘为原点缩小，避免中心缩放导致右边留白
-                oldParent.setPivotX(oldParent.getWidth());
+                // 上排图标容器以右边缘为原点缩小：右边缘保持不动、只向左收。
+                // 不再做 translationX（之前 +2.5dp 把电池推出右边界被裁掉）。
+                // pivot 需在布局完成后设置，否则 width=0 时缩放原点会变成左边缘。
                 oldParent.setScaleX(0.86f);
                 oldParent.setScaleY(0.86f);
-                oldParent.setTranslationX(2.5f * ctx.getResources().getDisplayMetrics().density);
+                oldParent.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (v.getWidth() > 0) {
+                        v.setPivotX(v.getWidth());
+                    }
+                });
+                if (oldParent.getWidth() > 0) {
+                    oldParent.setPivotX(oldParent.getWidth());
+                }
             } catch (Throwable ignored) {
             }
         });
