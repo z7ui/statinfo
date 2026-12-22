@@ -36,6 +36,10 @@ StatInfo 的适配（SDK ≥ 37 才生效，One UI 8 完全不动）：
 
 一套 APK 同时兼容 8 和 9，无需分开刷包。
 
+## 1.3.8 补充
+
+下排字号 13dp 会被系统 `NetspeedView.scaleView(F)` 重置回 `status_bar_netspeed_size`(8dp)。已 hook `scaleView` 并在 update 后按需重设；用「当前 px == 目标 px 才跳过」守卫避免与系统互相覆盖时反复 requestLayout。
+
 ## 使用
 
 1. 确保系统设置里已开启「显示网速」（状态栏能看到网速数字）
