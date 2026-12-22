@@ -25,10 +25,14 @@ hook `com.android.systemui.statusbar.policy.NetspeedView.update(Observable, Obje
 
 ## One UI 8 / 9 兼容
 
-One UI 9（Android 17 / SDK 37）把状态栏时钟容器高度收窄，App Freezer 写死的行距 1.0 会把第二行日期裁掉。StatInfo 在 `TextView.setLineSpacing` 上按 SDK 自适应：
+One UI 9（Android 17 / SDK 37）改了两处状态栏时钟行为（8.5 对比所得）：
 
-- SDK ≤ 36（One UI 8）：不动，保持 App Freezer 的 1.0
-- SDK ≥ 37（One UI 9）：行距压到 0.80（不裁的前提下尽量松）+ 时钟上移 2.5dp，消除顶部空白
+1. `status_bar.xml` 里 `QSClockIndicatorView` 的 `includeFontPadding` 从 false 变 true
+2. `QSClockIndicatorView` 新增 `realignText()`，在 `onLayout()` 里用 `getTextBounds` 按**单行**算 `setTranslationY` 做垂直居中——两行文本会被算歪推到底部，且每次都覆盖外部 translationY
+
+StatInfo 的适配（SDK ≥ 37 才生效，One UI 8 完全不动）：
+- 行距压到 0.85 + `setIncludeFontPadding(false)` + 父链 `clipChildren=false` + 按文本实际高度撑开 TextView
+- **hook 掉 `realignText()`**（跳过），让 TextView 走自身 gravity=CENTER_VERTICAL，回到 One UI 8 的居中行为
 
 一套 APK 同时兼容 8 和 9，无需分开刷包。
 
