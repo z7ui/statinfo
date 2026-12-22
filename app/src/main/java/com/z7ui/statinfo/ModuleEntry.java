@@ -104,6 +104,8 @@ public final class ModuleEntry extends XposedModule {
                                 content.setText(next);
                                 updatedField.setBoolean(self, true);
                             }
+                            // 系统 scaleView() 会把字号重置回 status_bar_netspeed_size(8dp)，这里强制改回
+                            applyNetspeedSize(content);
                             startTicker();
                             log(Log.INFO, TAG, "update: [" + cur.replace("\n", "\\n") + "] -> [" + next.replace("\n", "\\n") + "]");
                         } catch (Throwable t) {
@@ -111,12 +113,49 @@ public final class ModuleEntry extends XposedModule {
                         }
                         return result;
                     });
+            // 系统 scaleView(float) 会按 status_bar_netspeed_size(8dp) 重设字号，hook 它之后改回 13sp
+            try {
+                Method scaleView = netspeedView.getDeclaredMethod("scaleView", float.class);
+                hook(scaleView)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .setId("statinfo.scaleview")
+                        .intercept(chain -> {
+                            Object r = chain.proceed();
+                            try {
+                                Object self = chain.getThisObject();
+                                TextView c = (TextView) contentField.get(self);
+                                if (c != null) {
+                                    applyNetspeedSize(c);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            return r;
+                        });
+            } catch (Throwable ignored) {
+                // One UI 8.5 可能没有该方法
+            }
+            // 始终对 content 应用 13sp（首次进入时 scaleView 可能尚未触发）
             log(Log.INFO, TAG, "hook installed on NetspeedView.update (OneUIX style)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "install failed", t);
         }
     }
 
+
+    /**
+     * 网速控件字号统一设为 13dp。
+     * 只有当前 px 值与目标不同才 setTextSize：避免每次 update 都 requestLayout，
+     * 也避免与系统 scaleView(8dp) 互相覆盖时产生无意义的反复布局。
+     */
+    private static void applyNetspeedSize(TextView tv) {
+        if (tv == null) {
+            return;
+        }
+        float wantPx = 13f * tv.getResources().getDisplayMetrics().density;
+        if (Math.abs(tv.getTextSize() - wantPx) > 0.5f) {
+            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, wantPx);
+        }
+    }
 
     /** 网速归一化：去掉 /s 和空格，"2.25 K/s" -> "2.25K"。 */
     private static String normalizeBase(String s) {
@@ -291,7 +330,7 @@ public final class ModuleEntry extends XposedModule {
                         cf.setAccessible(true);
                         TextView tv = (TextView) cf.get(nv);
                         if (tv != null) {
-                            tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 13f);
+                            applyNetspeedSize(tv);
                         }
                     }
                 } catch (Throwable ignored) {
