@@ -23,6 +23,15 @@ hook `com.android.systemui.statusbar.policy.NetspeedView.update(Observable, Obje
 - `voltage_now` / `current_now` → 功率 = |电压 × 电流|
 - 电流负值 = 放电，正值 = 充电，取绝对值
 
+## One UI 8 / 9 兼容
+
+One UI 9（Android 17 / SDK 37）把状态栏时钟容器高度收窄，App Freezer 写死的行距 1.0 会把第二行日期裁掉。StatInfo 在 `TextView.setLineSpacing` 上按 SDK 自适应：
+
+- SDK ≤ 36（One UI 8）：不动，保持 App Freezer 的 1.0
+- SDK ≥ 37（One UI 9）：行距压到 0.80（不裁的前提下尽量松）+ 时钟上移 2.5dp，消除顶部空白
+
+一套 APK 同时兼容 8 和 9，无需分开刷包。
+
 ## 使用
 
 1. 确保系统设置里已开启「显示网速」（状态栏能看到网速数字）
